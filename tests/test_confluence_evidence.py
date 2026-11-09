@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from unittest.mock import MagicMock, patch
 from pathlib import Path
 
 from confluence_evidence import (
@@ -91,6 +92,30 @@ class EvidenceTests(unittest.TestCase):
         self.assertLess(first, second)
         self.assertLess(second, tenth)
         self.assertNotIn(">TC001</strong>", rendered[9])
+
+    def test_custom_folders_placed_in_row_9(self):
+        with tempfile.TemporaryDirectory() as temp:
+            tc = Path(temp) / "TC001"
+            (tc / "CORE").mkdir(parents=True)
+            (tc / "PIS").mkdir(parents=True)
+            (tc / "NDS").mkdir(parents=True)
+            (tc / "Database").mkdir(parents=True)
+            (tc / "CORE" / "core.png").write_bytes(b"png")
+            (tc / "PIS" / "pis.png").write_bytes(b"png")
+            (tc / "NDS" / "nds.png").write_bytes(b"png")
+            (tc / "Database" / "db.png").write_bytes(b"png")
+
+            rendered = render_tc_evidence("TC001", Path(temp), "123")
+
+        # Row 9 must contain custom folders (CORE, PIS, NDS)
+        self.assertIn('ac:name="title">CORE</ac:parameter>', rendered[9])
+        self.assertIn('ac:name="title">PIS</ac:parameter>', rendered[9])
+        self.assertIn('ac:name="title">NDS</ac:parameter>', rendered[9])
+        self.assertNotIn('ac:name="title">Database</ac:parameter>', rendered[9])
+
+        # Row 10 must contain Database
+        self.assertIn('ac:name="title">Database</ac:parameter>', rendered[10])
+        self.assertNotIn('ac:name="title">CORE</ac:parameter>', rendered[10])
 
     def test_row_rendering_replaces_only_last_cell(self):
         storage = "".join(f"<table><tr><td>row {i}</td><td>old</td></tr></table>" for i in range(1, 11))
@@ -275,6 +300,81 @@ class EvidenceTests(unittest.TestCase):
 
             client.upload_attachment("123", EvidenceFile("Database", path))
         self.assertEqual([method for method, _ in calls], ["POST", "GET", "POST"])
+
+    @patch("urllib.request.urlopen")
+    def test_request_retries_on_remote_disconnected(self, mock_urlopen):
+        import http.client
+        mock_response = MagicMock()
+        mock_response.status = 200
+        mock_response.read.return_value = b'{"ok": true}'
+        mock_response.__enter__.return_value = mock_response
+
+        mock_urlopen.side_effect = [
+            http.client.RemoteDisconnected("Remote end closed connection without response"),
+            http.client.RemoteDisconnected("Remote end closed connection without response"),
+            mock_response,
+        ]
+
+        client = ConfluenceClient("https://example.test", "token", retry_delay=0.01)
+        status, data = client._request("GET", "/test")
+        self.assertEqual(status, 200)
+        self.assertEqual(data, b'{"ok": true}')
+        self.assertEqual(mock_urlopen.call_count, 3)
+
+    @patch("urllib.request.urlopen")
+    def test_request_raises_after_max_retries(self, mock_urlopen):
+        import http.client
+        mock_urlopen.side_effect = http.client.RemoteDisconnected("Remote end closed connection without response")
+
+        client = ConfluenceClient("https://example.test", "token", max_retries=2, retry_delay=0.01)
+        with self.assertRaises(ConfluenceError) as ctx:
+            client._request("GET", "/test")
+        self.assertIn("Remote end closed connection without response", str(ctx.exception))
+        self.assertEqual(mock_urlopen.call_count, 3)
+
+
+    def test_reconcile_handles_nested_macros_without_corrupting_xhtml(self):
+        from confluence_evidence import _reconcile_cell
+        existing_cell = (
+            '<td><p><ac:structured-macro ac:name="expand">'
+            '<ac:parameter ac:name="title">Log</ac:parameter>'
+            '<ac:rich-text-body><div>'
+            '<ac:structured-macro ac:name="code"><ac:plain-text-body>old</ac:plain-text-body></ac:structured-macro>'
+            '</div></ac:rich-text-body></ac:structured-macro></p></td>'
+        )
+        desired = (
+            '<ac:structured-macro ac:name="expand">'
+            '<ac:parameter ac:name="title">Log</ac:parameter>'
+            '<ac:rich-text-body><p>new log</p></ac:rich-text-body></ac:structured-macro>'
+        )
+        reconciled, _ = _reconcile_cell(existing_cell, desired)
+        self.assertNotIn("old", reconciled)
+        self.assertNotIn("</div>", reconciled)
+        self.assertIn("<p>new log</p>", reconciled)
+
+    def test_txt_files_in_any_folder_are_inline_text_in_row_9(self):
+        with tempfile.TemporaryDirectory() as temp:
+            tc = Path(temp) / "TC096"
+            (tc / "Test").mkdir(parents=True)
+            (tc / "Test" / "test.txt").write_text("Hello inline test", encoding="utf-8")
+            (tc / "Test" / "test.png").write_bytes(b"png")
+
+            items = collect_evidence(tc)
+            # test.txt should be inline text
+            txt_item = next(it for it in items if it.path.name == "test.txt")
+            self.assertTrue(txt_item.inline_text)
+
+            # test.png should not be inline text
+            png_item = next(it for it in items if it.path.name == "test.png")
+            self.assertFalse(png_item.inline_text)
+
+            rendered = render_tc_evidence("TC096", Path(temp), "123")
+
+        # Row 9 must contain the expand for Test with inline text
+        self.assertIn('ac:name="title">Test</ac:parameter>', rendered[9])
+        self.assertIn("<p>Hello inline test</p>", rendered[9])
+        self.assertIn('ri:filename="TC096_Test_test.png"', rendered[9])
+        self.assertNotIn("/download/attachments/123/TC096_Test_test.txt", rendered[9])
 
 
 if __name__ == "__main__":

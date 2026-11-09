@@ -15,29 +15,37 @@ Cukup klik ganda (double-click) file "Automation Upload Evidence.exe".
 ------------------------------------------------------------
 Aplikasi membaca folder evidence per Test Case (misal: TC001, TC002, dst.):
 
-1. Row 9 (Screen Capture):
+1. Row 9 (Screen Capture & Folder Lainnya):
    - Diambil dari subfolder:
      * Screen Capture
      * Screen Capture Android
      * Screen Capture iOS
-   - Gambar (.png, .jpg, .jpeg, .gif, .webp) otomatis di-render
-     ke ukuran Large (ac:height="400") dan berjejer menyamping
-     (inline horizontal) di dalam satu paragraf.
+     * Folder lainnya dengan nama apa pun (misal: Test, CORE, PIS, NDS, dll.)
+   - Gambar (.png, .jpg, .jpeg, .gif, .webp) otomatis di-upload sebagai
+     attachment dan di-render ke ukuran Large (ac:height="400") berjejer menyamping.
+   - File teks (.txt) otomatis di-render sebagai blok teks inline di dalam expand.
 
 2. Row 10 (Log & Database):
    - Diambil dari subfolder:
      * Database
      * Kafka
      * Log
-   - Gambar Database otomatis berukuran Large.
-   - File log.txt dan kafka.txt TIDAK di-upload sebagai attachment,
-     melainkan isinya dibaca dan di-paste langsung sebagai blok teks
-     di dalam expand Log / Kafka.
+   - Gambar Database otomatis berukuran Large sebagai attachment.
+   - File teks (.txt seperti log.txt, kafka.txt) otomatis di-render sebagai
+     blok teks inline di dalam expand Log / Kafka (tidak di-upload sebagai attachment).
 
 3. Fitur Pengecekan (Idempotent):
    - Sebelum upload, aplikasi membandingkan isi lokal vs isi di Confluence.
    - Jika sudah sama persis, TC tersebut akan otomatis di-SKIP.
    - Hanya TC yang belum ada / berbeda yang akan di-update.
+
+
+4. Batching Otomatis & Auto-Retry:
+   - Saat memilih 'all' atau banyak TC, proses dibagi dalam batch (5 TC/batch).
+   - Setiap batch selesai, progress langsung disimpan ke Confluence.
+   - Menggunakan jeda (pacing delay) dan auto-retry agar koneksi stabil dan
+     tidak terputus oleh firewall/proxy jaringan (WinError 10054).
+   - Attachment yang sudah ada dengan ukuran identik otomatis dilewati.
 
 
 ------------------------------------------------------------
@@ -46,7 +54,8 @@ Aplikasi membaca folder evidence per Test Case (misal: TC001, TC002, dst.):
 Langkah-langkah menjalankan aplikasi:
 
 1. Klik 2x file:
-   dist\Automation Upload Evidence.exe
+   run.bat
+   (Otomatis mendeteksi atau memasang Python jika belum terpasang)
 
 2. Masukkan Page ID Confluence:
    Masukkan Page ID: 2273465619

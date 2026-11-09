@@ -2,83 +2,90 @@
                 AUTOMATION UPLOAD EVIDENCE
 ============================================================
 
-Paket otomasi upload evidence testing dari folder lokal (TCxxx) 
-ke halaman Confluence (Row 9 & Row 10).
+Aplikasi CLI mandiri (Standalone Windows Executable) untuk mengotomatisasi
+upload testing evidence dari folder lokal (TCxxx) ke halaman Confluence,
+serta menata tampilan Expand Macro pada tabel Confluence (Row 9 & Row 10).
+
+Aplikasi ini TIDAK MEMERLUKAN instalasi Python di komputer target.
+Cukup klik ganda (double-click) file "Automation Upload Evidence.exe".
+
 
 ------------------------------------------------------------
-1. CARA MENJALANKAN (SANGAT MUDAH)
+1. OVERVIEW PROSES & PEMETAAN FOLDER
 ------------------------------------------------------------
-Download
-automation evidence.zip kemudian extract
+Aplikasi membaca folder evidence per Test Case (misal: TC001, TC002, dst.):
 
-Cukup KLIK 2x file:
+1. Row 9 (Screen Capture & Folder Lainnya):
+   - Diambil dari subfolder:
+     * Screen Capture
+     * Screen Capture Android
+     * Screen Capture iOS
+     * Folder lainnya dengan nama apa pun (misal: Test, CORE, PIS, NDS, dll.)
+   - Gambar (.png, .jpg, .jpeg, .gif, .webp) otomatis di-upload sebagai
+     attachment dan di-render ke ukuran Large (ac:height="400") berjejer menyamping.
+   - File teks (.txt) otomatis di-render sebagai blok teks inline di dalam expand.
+
+2. Row 10 (Log & Database):
+   - Diambil dari subfolder:
+     * Database
+     * Kafka
+     * Log
+   - Gambar Database otomatis berukuran Large sebagai attachment.
+   - File teks (.txt seperti log.txt, kafka.txt) otomatis di-render sebagai
+     blok teks inline di dalam expand Log / Kafka (tidak di-upload sebagai attachment).
+
+3. Fitur Pengecekan (Idempotent):
+   - Sebelum upload, aplikasi membandingkan isi lokal vs isi di Confluence.
+   - Jika sudah sama persis, TC tersebut akan otomatis di-SKIP.
+   - Hanya TC yang belum ada / berbeda yang akan di-update.
+
+
+4. Batching Otomatis & Auto-Retry:
+   - Saat memilih 'all' atau banyak TC, proses dibagi dalam batch (5 TC/batch).
+   - Setiap batch selesai, progress langsung disimpan ke Confluence.
+   - Menggunakan jeda (pacing delay) dan auto-retry agar koneksi stabil dan
+     tidak terputus oleh firewall/proxy jaringan (WinError 10054).
+   - Attachment yang sudah ada dengan ukuran identik otomatis dilewati.
+
+
+------------------------------------------------------------
+2. PANDUAN PENGGUNAAN
+------------------------------------------------------------
+Langkah-langkah menjalankan aplikasi:
+
+1. Klik 2x file:
    run.bat
+   (Otomatis mendeteksi atau memasang Python jika belum terpasang)
 
-- JIKA SUDAH ADA PYTHON:
-  Aplikasi langsung terbuka otomatis.
+2. Masukkan Page ID Confluence:
+   Masukkan Page ID: 2273465619
+   (Page ID dapat dilihat dari URL Confluence Anda)
 
-- JIKA BELUM ADA PYTHON DI LAPTOP:
-  run.bat akan OTOMATIS MENDOWNLOAD & MENGINSTALL Python 
-  secara silent (tanpa perlu repot download manual atau atur PATH).
-  Setelah selesai install otomatis, aplikasi langsung berjalan!
+3. Masukkan Personal Token Confluence:
+   Masukkan Personal Token: <token_personal_access_token_anda>
 
-------------------------------------------------------------
-2. ALUR PENGGUNAAN APLIKASI
-------------------------------------------------------------
-Setelah aplikasi terbuka di layar Command Prompt:
+4. Masukkan Path Evidence:
+   Masukkan Path Evidence: C:\path\ke\folder\evidence
+   (Path folder yang berisi subfolder TC001, TC002, dst.)
 
-1. Masukkan Page ID:
-   (ID halaman Confluence tujuan, bisa dilihat dari URL Confluence)
-2. Masukkan Personal Token:
-   (Personal Access Token Confluence Anda)
-3. Masukkan Path Evidence:
-   (Path folder utama yang di dalamnya terdapat folder TC001, TC002, dst.)
+5. Pilih Test Case yang ingin di-upload:
+   Aplikasi akan menampilkan daftar TC lokal dan TC yang ada di Confluence.
+   Gunakan salah satu format berikut:
 
-Contoh tampilan menu setelah input:
-------------------------------------------------------------
-Folder TC terdeteksi: TC001 - TC096 (96 TC)
-TC Conflue terdeteksi: TC001 - TC096 (96 TC)
+   - TC001        : Upload 1 TC tertentu
+   - TC001,TC005  : Upload beberapa TC sekaligus
+   - TC001-TC005  : Upload seluruh TC dalam rentang
+   - all          : Upload semua TC yang ada di folder
+   - home         : Kembali ke halaman setup awal (ubah Page ID / Token / Path)
+   - exit         : Menutup aplikasi
 
-Format select:
-TC001 -> untuk upload 1 TC tertentu
-TC001,TC005 -> untuk upload beberapa TC tertentu
-TC001-TC003 -> untuk upload TC dalam range
-all -> untuk upload semua TC
-home -> untuk Kembali ke halaman setup awal
-exit -> untuk keluar
-------------------------------------------------------------
-
-Select TC: 
 
 ------------------------------------------------------------
-3. STRUKTUR FOLDER EVIDENCE
+3. TIPS & TROUBLESHOOTING
 ------------------------------------------------------------
-Pastikan struktur folder lokal Anda seperti ini:
-
-Folder Evidence Utama /
-  ├── TC001/
-  │    ├── Screen Capture/         --> otomatis masuk Row 9 (berjejer ke samping)
-  │    │     ├── 1. image.png
-  │    │     └── 2. image.png
-  │    ├── Database/               --> otomatis masuk Row 10 (expand Database)
-  │    │     └── 1. image.png
-  │    ├── Log/                    --> otomatis masuk Row 10 sebagai teks inline
-  │    │     └── log.txt
-  │    └── Kafka/                  --> otomatis masuk Row 10 sebagai teks inline
-  │          └── kafka.txt
-  ├── TC002/
-  └── ...
-
-------------------------------------------------------------
-4. TIPS & CATATAN PENTING
-------------------------------------------------------------
-1. Fitur Cek & Skip Otomatis:
-   Jika suatu TC sudah pernah di-upload dan isinya di Confluence sudah
-   sama persis dengan lokal, script otomatis men-skip TC tersebut.
-   Script hanya akan meng-update jika ada perbedaan file atau isi teks.
-
-2. Jangan Buka Mode Edit di Browser:
-   Pastikan halaman Confluence tidak sedang dibuka dalam mode 'Edit' (draft)
-   di tab browser saat aplikasi dijalankan, agar perubahan tidak tertimpa
-   oleh draft lama browser.
+- Pastikan tab browser halaman Confluence tidak sedang dalam mode 'Edit'
+  (Draft) saat script dijalankan, agar perubahan tidak tertimpa draft lama.
+- Nama file attachment antar-TC otomatis diberi prefix TCxxx_ agar gambar
+  dengan nama serupa tidak saling menimpa di halaman Confluence.
 ============================================================
+

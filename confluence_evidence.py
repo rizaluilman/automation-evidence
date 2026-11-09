@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import argparse
 import html
+import http.client
 import json
 import mimetypes
 import os
 import re
+import socket
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -18,7 +21,8 @@ from typing import Iterable
 
 
 SCREEN_FOLDERS = {"screen capture", "screen capture android", "screen capture ios"}
-ROW_FOLDERS = {9: SCREEN_FOLDERS, 10: {"database", "kafka", "log"}}
+ROW_10_FOLDERS = {"database", "kafka", "log"}
+ROW_FOLDERS = {9: SCREEN_FOLDERS, 10: ROW_10_FOLDERS}
 ROOT_FILE_HINTS = {"database": "Database", "db": "Database", "kafka": "Kafka", "log": "Log"}
 INLINE_TEXT_CATEGORIES = {"log", "kafka"}
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
@@ -30,6 +34,18 @@ CANONICAL_CATEGORIES = {
     "kafka": "Kafka",
     "log": "Log",
 }
+
+
+def category_target_row(category: str) -> int:
+    """Return target table row (9 or 10) for a given evidence category.
+
+    Row 10 is reserved for Database, Kafka, and Log.
+    All other categories (Screen Capture, Screen Capture Android/iOS, CORE, PIS, NDS,
+    or any other custom folder name) go to Row 9.
+    """
+    if category.strip().casefold() in ROW_10_FOLDERS:
+        return 10
+    return 9
 
 
 @dataclass(frozen=True)
@@ -59,10 +75,21 @@ class ConfluenceError(RuntimeError):
 
 
 class ConfluenceClient:
-    def __init__(self, base_url: str, token: str, username: str | None = None) -> None:
+    def __init__(
+        self,
+        base_url: str,
+        token: str,
+        username: str | None = None,
+        timeout: int = 120,
+        max_retries: int = 3,
+        retry_delay: float = 2.0,
+    ) -> None:
         self.base_url = base_url.rstrip("/")
         self.token = token
         self.username = username or os.getenv("CONFLUENCE_USERNAME")
+        self.timeout = timeout
+        self.max_retries = max_retries
+        self.retry_delay = retry_delay
 
     def _request(
         self,
@@ -73,27 +100,56 @@ class ConfluenceClient:
         content_type: str = "application/json",
         headers: dict[str, str] | None = None,
     ) -> tuple[int, bytes]:
-        request = urllib.request.Request(
-            self.base_url + path,
-            data=body,
-            method=method,
-            headers={"Accept": "application/json", "Content-Type": content_type, **(headers or {})},
-        )
+        url = self.base_url + path
+        request_headers = {
+            "Accept": "application/json",
+            "Content-Type": content_type,
+            "Connection": "close",
+            **(headers or {}),
+        }
         if self.username or ":" in self.token:
             import base64
 
             credentials = self.token if ":" in self.token else f"{self.username}:{self.token}"
-            request.add_header("Authorization", "Basic " + base64.b64encode(credentials.encode()).decode())
+            request_headers["Authorization"] = "Basic " + base64.b64encode(credentials.encode()).decode()
         else:
-            request.add_header("Authorization", "Bearer " + self.token)
-        try:
-            with urllib.request.urlopen(request) as response:
-                return response.status, response.read()
-        except urllib.error.HTTPError as error:
-            detail = error.read().decode("utf-8", errors="replace")
-            raise ConfluenceError(f"{method} {path} failed ({error.code}): {detail[:500]}") from error
-        except urllib.error.URLError as error:
-            raise ConfluenceError(f"{method} {path} failed: {error.reason}") from error
+            request_headers["Authorization"] = "Bearer " + self.token
+
+        attempts = 0
+        current_delay = self.retry_delay
+        while True:
+            attempts += 1
+            request = urllib.request.Request(
+                url,
+                data=body,
+                method=method,
+                headers=request_headers,
+            )
+            try:
+                with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                    return response.status, response.read()
+            except urllib.error.HTTPError as error:
+                detail = error.read().decode("utf-8", errors="replace")
+                # Do not retry on 4xx client errors (e.g. 400 Bad Request, 401 Unauthorized, 404 Not Found, 409 Conflict)
+                if error.code < 500 or attempts > self.max_retries:
+                    raise ConfluenceError(f"{method} {path} failed ({error.code}): {detail[:500]}") from error
+                print(f"  [!] HTTP {error.code} saat {method} {path}. Mencoba ulang ({attempts}/{self.max_retries}) dalam {current_delay:.1f}s...")
+                time.sleep(current_delay)
+                current_delay *= 2
+            except (
+                urllib.error.URLError,
+                http.client.HTTPException,
+                ConnectionError,
+                TimeoutError,
+                socket.timeout,
+                OSError,
+            ) as error:
+                reason = getattr(error, "reason", error)
+                if attempts > self.max_retries:
+                    raise ConfluenceError(f"{method} {path} failed: {reason}") from error
+                print(f"  [!] Koneksi terputus ({reason}). Mencoba ulang ({attempts}/{self.max_retries}) dalam {current_delay:.1f}s...")
+                time.sleep(current_delay)
+                current_delay *= 2
 
     def get_page(self, page_id: str) -> Page:
         query = urllib.parse.urlencode({"expand": "body.storage,version"})
@@ -106,7 +162,7 @@ class ConfluenceClient:
             storage=data["body"]["storage"]["value"],
         )
 
-    def upload_attachment(self, page_id: str, evidence: EvidenceFile) -> None:
+    def upload_attachment(self, page_id: str, evidence: EvidenceFile) -> bool:
         filename = evidence.attachment_name
         endpoint = f"/rest/api/content/{page_id}/child/attachment"
         content_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
@@ -127,15 +183,19 @@ class ConfluenceClient:
                 content_type=f"multipart/form-data; boundary={boundary.decode()}",
                 headers={"X-Atlassian-Token": "no-check"},
             )
+            return True
         except ConfluenceError as error:
             error_text = str(error)
             if "409" not in error_text and "same file name as an existing attachment" not in error_text:
                 raise
-            query = urllib.parse.urlencode({"filename": filename, "expand": "results.id"})
+            query = urllib.parse.urlencode({"filename": filename, "expand": "results.id,results.extensions"})
             _, payload = self._request("GET", f"/rest/api/content/{page_id}/child/attachment?{query}")
             attachments = json.loads(payload).get("results", [])
             if not attachments:
                 raise ConfluenceError(f"Attachment {filename!r} already exists but could not be located") from error
+            existing_size = attachments[0].get("extensions", {}).get("fileSize")
+            if existing_size is not None and int(existing_size) == len(data):
+                return False
             self._request(
                 "POST",
                 f"/rest/api/content/{page_id}/child/attachment/{attachments[0]['id']}/data",
@@ -143,6 +203,7 @@ class ConfluenceClient:
                 content_type=f"multipart/form-data; boundary={boundary.decode()}",
                 headers={"X-Atlassian-Token": "no-check"},
             )
+            return True
 
     def update_page(self, page: Page, storage: str) -> None:
         payload = json.dumps(
@@ -202,6 +263,13 @@ def _canonical_category(name: str) -> str:
 
 
 def _is_inline_text_file(category: str, path: Path) -> bool:
+    """Return True if the file should be rendered as inline text rather than uploaded as an attachment.
+
+    Any .txt file (e.g. test.txt, log.txt, kafka.txt) is rendered as inline text.
+    Image files (.png, .jpg, etc.) are always uploaded as attachments.
+    """
+    if path.suffix.casefold() == ".txt":
+        return True
     if category.casefold() in INLINE_TEXT_CATEGORIES and path.suffix.casefold() not in IMAGE_SUFFIXES:
         return True
     return path.name.casefold() in {"log.txt", "kafka.txt"}
@@ -277,9 +345,8 @@ def render_tc_evidence(tc_name: str, root: Path, page_id: str, *, prefix_attachm
     result: dict[int, dict[str, list[EvidenceFile]]] = {9: {}, 10: {}}
     evidence = collect_evidence(root / tc_name, tc_name=tc_name if prefix_attachment else "")
     for item in evidence:
-        for row, folders in ROW_FOLDERS.items():
-            if item.category.casefold() in folders:
-                result[row].setdefault(item.category, []).append(item)
+        row = category_target_row(item.category)
+        result[row].setdefault(item.category, []).append(item)
     rendered: dict[int, str] = {}
     for row, groups in result.items():
         rendered[row] = "".join(
@@ -295,9 +362,8 @@ def render_evidence(tc_names: list[str], root: Path, page_id: str) -> dict[int, 
     for tc_name in tc_names:
         evidence = collect_evidence(root / tc_name)
         for item in evidence:
-            for row, folders in ROW_FOLDERS.items():
-                if item.category.casefold() in folders:
-                    result[row].setdefault(item.category, []).append((tc_name, item))
+            row = category_target_row(item.category)
+            result[row].setdefault(item.category, []).append((tc_name, item))
     rendered: dict[int, str] = {}
     for row, groups in result.items():
         rendered[row] = "".join(
@@ -312,6 +378,90 @@ EXPAND_RE = re.compile(
     r"<ac:structured-macro\b[^>]*\bac:name=[\"']expand[\"'][^>]*>.*?</ac:structured-macro>",
     flags=re.IGNORECASE | re.DOTALL,
 )
+
+
+def find_expand_macros(text: str) -> list[str]:
+    """Return all top-level <ac:structured-macro ac:name="expand">...</ac:structured-macro> markups,
+    properly handling nested <ac:structured-macro> tags without premature truncation.
+    """
+    matches: list[str] = []
+    tag_re = re.compile(
+        r"(<ac:structured-macro\b[^>]*>)|(</ac:structured-macro\s*>)",
+        flags=re.IGNORECASE,
+    )
+    pos = 0
+    text_len = len(text)
+    while pos < text_len:
+        expand_open = re.search(
+            r"<ac:structured-macro\b[^>]*\bac:name=[\"']expand[\"'][^>]*>",
+            text[pos:],
+            flags=re.IGNORECASE,
+        )
+        if not expand_open:
+            break
+        start_idx = pos + expand_open.start()
+        curr_idx = pos + expand_open.end()
+        depth = 1
+        found_end = False
+        for m in tag_re.finditer(text, curr_idx):
+            if m.group(1):
+                depth += 1
+            else:
+                depth -= 1
+                if depth == 0:
+                    end_idx = m.end()
+                    matches.append(text[start_idx:end_idx])
+                    pos = end_idx
+                    found_end = True
+                    break
+        if not found_end:
+            break
+    return matches
+
+
+def sub_expand_macros(replacer, text: str) -> str:
+    """Replace all top-level expand macros using a replacer function,
+    properly handling nested <ac:structured-macro> tags.
+    """
+    tag_re = re.compile(
+        r"(<ac:structured-macro\b[^>]*>)|(</ac:structured-macro\s*>)",
+        flags=re.IGNORECASE,
+    )
+    parts: list[str] = []
+    last_idx = 0
+    pos = 0
+    text_len = len(text)
+    while pos < text_len:
+        expand_open = re.search(
+            r"<ac:structured-macro\b[^>]*\bac:name=[\"']expand[\"'][^>]*>",
+            text[pos:],
+            flags=re.IGNORECASE,
+        )
+        if not expand_open:
+            break
+        start_idx = pos + expand_open.start()
+        curr_idx = pos + expand_open.end()
+        depth = 1
+        found_end = False
+        for m in tag_re.finditer(text, curr_idx):
+            if m.group(1):
+                depth += 1
+            else:
+                depth -= 1
+                if depth == 0:
+                    end_idx = m.end()
+                    parts.append(text[last_idx:start_idx])
+                    macro_markup = text[start_idx:end_idx]
+                    replacement = replacer(macro_markup)
+                    parts.append(replacement)
+                    last_idx = end_idx
+                    pos = end_idx
+                    found_end = True
+                    break
+        if not found_end:
+            break
+    parts.append(text[last_idx:])
+    return "".join(parts)
 EXPAND_TITLE_RE = re.compile(
     r"<ac:parameter\b[^>]*\bac:name=[\"']title[\"'][^>]*>(.*?)</ac:parameter>",
     flags=re.IGNORECASE | re.DOTALL,
@@ -402,8 +552,12 @@ def _expand_matches_desired(
     category_key: str,
     tc_name: str | None = None,
 ) -> bool:
-    if category_key in INLINE_TEXT_CATEGORIES:
-        if _extract_expand_attachments(existing_markup):
+    desired_files = _extract_expand_attachments(desired_markup)
+    existing_files = _extract_expand_attachments(existing_markup)
+
+    # If desired expand has no attachment files, it is an inline text expand
+    if not desired_files:
+        if existing_files:
             return False
         existing_text = _normalize_inline_text(existing_markup)
         desired_text = _normalize_inline_text(desired_markup)
@@ -415,7 +569,7 @@ def _expand_matches_desired(
 
 
 def _strip_tags(value: str) -> str:
-    without_macros = EXPAND_RE.sub("", value)
+    without_macros = sub_expand_macros(lambda _: "", value)
     return html.unescape(re.sub(r"<[^>]+>", " ", without_macros)).strip()
 
 
@@ -473,12 +627,37 @@ def _row_last_cell(storage: str, row_number: int, tc_name: str | None = None) ->
         matching_indices = [idx for idx, row in enumerate(rows) if _row_matches_tc(row.group(0), tc_name)]
         if matching_indices:
             base_idx = matching_indices[0]
-            target_idx = base_idx + row_number - 1
-            if target_idx >= len(rows):
-                raise ValueError(
-                    f"Table for {tc_name} starts at row {base_idx + 1}, but row {row_number} of {tc_name} is missing"
-                )
-            row_match = rows[target_idx]
+            next_tc_idx = len(rows)
+            for idx in range(base_idx + 1, len(rows)):
+                if _is_any_tc_header_row(rows[idx].group(0)):
+                    next_tc_idx = idx
+                    break
+
+            row_match = None
+            if row_number == 9:
+                for idx in range(base_idx, next_tc_idx):
+                    row_text = rows[idx].group(0)
+                    cells = list(re.finditer(r"<(td|th)\b[^>]*>.*?</\1\s*>", row_text, flags=re.IGNORECASE | re.DOTALL))
+                    if cells and "screen capture" in _strip_tags(cells[0].group(0)).casefold():
+                        row_match = rows[idx]
+                        break
+            elif row_number == 10:
+                for idx in range(base_idx, next_tc_idx):
+                    row_text = rows[idx].group(0)
+                    cells = list(re.finditer(r"<(td|th)\b[^>]*>.*?</\1\s*>", row_text, flags=re.IGNORECASE | re.DOTALL))
+                    if cells:
+                        first_cell_text = _strip_tags(cells[0].group(0)).casefold()
+                        if "database" in first_cell_text or "log" in first_cell_text:
+                            row_match = rows[idx]
+                            break
+
+            if row_match is None:
+                target_idx = base_idx + row_number - 1
+                if target_idx >= len(rows):
+                    raise ValueError(
+                        f"Table for {tc_name} starts at row {base_idx + 1}, but row {row_number} of {tc_name} is missing"
+                    )
+                row_match = rows[target_idx]
         elif any(_is_any_tc_header_row(row.group(0)) for row in rows):
             raise ValueError(f"Table for {tc_name} was not found on the Confluence page")
         else:
@@ -497,29 +676,37 @@ def _row_last_cell(storage: str, row_number: int, tc_name: str | None = None) ->
 
 
 def _reconcile_cell(cell_text: str, desired: str, tc_name: str | None = None) -> tuple[str, set[str]]:
-    desired_by_key = {title.casefold(): (title, markup) for markup in EXPAND_RE.findall(desired) if (title := _expand_title(markup))}
-    existing_by_key = {title.casefold(): (title, markup) for markup in EXPAND_RE.findall(cell_text) if (title := _expand_title(markup))}
+    desired_by_key = {title.casefold(): (title, markup) for markup in find_expand_macros(desired) if (title := _expand_title(markup))}
+    existing_by_key = {title.casefold(): (title, markup) for markup in find_expand_macros(cell_text) if (title := _expand_title(markup))}
     matched_keys = set(existing_by_key) & set(desired_by_key)
     missing_keys = set(desired_by_key) - matched_keys
 
-    def replace_expand(match: re.Match[str]) -> str:
-        title = _expand_title(match.group(0))
+    def replace_expand(macro_markup: str) -> str:
+        title = _expand_title(macro_markup)
         if not title:
             return ""
         key = title.casefold()
         if key not in desired_by_key:
             return ""
-        if _expand_matches_desired(match.group(0), desired_by_key[key][1], key, tc_name=tc_name):
-            return match.group(0)
+        if _expand_matches_desired(macro_markup, desired_by_key[key][1], key, tc_name=tc_name):
+            return macro_markup
         return desired_by_key[key][1]
 
-    reconciled = EXPAND_RE.sub(replace_expand, cell_text)
+    reconciled = sub_expand_macros(replace_expand, cell_text)
     if missing_keys:
         insertion = "".join(desired_by_key[key][1] for key in sorted(missing_keys, key=lambda k: natural_sort_key(desired_by_key[k][0])))
-        cell_tag_match = re.search(r"</(td|th)\s*>$", reconciled, flags=re.IGNORECASE)
+        cell_tag_match = re.search(r"</(td|th)\s*>\s*$", reconciled, flags=re.IGNORECASE)
         if cell_tag_match:
             insert_pos = cell_tag_match.start()
-            reconciled = reconciled[:insert_pos] + insertion + reconciled[insert_pos:]
+            cell_content = reconciled[:insert_pos]
+            cell_closing = reconciled[insert_pos:]
+            # Clean up empty placeholder paragraphs like <p><br /></p> before inserting expand macros
+            cell_tag_open = re.match(r"^<(td|th)\b[^>]*>", cell_content, flags=re.IGNORECASE)
+            if cell_tag_open:
+                inner_body = cell_content[cell_tag_open.end():]
+                if re.fullmatch(r"(\s*(&nbsp;)?\s*<p\b[^>]*>(\s*<br\s*/?>\s*|\s*&nbsp;\s*|\s*)*</p\s*>\s*(&nbsp;)?\s*|\s*(&nbsp;)?\s*)*", inner_body, flags=re.IGNORECASE):
+                    cell_content = cell_content[:cell_tag_open.end()]
+            reconciled = cell_content + insertion + cell_closing
         else:
             reconciled = reconciled + insertion
     populated = {
@@ -541,8 +728,8 @@ def check_tc_sync_status(
         desired = rendered[row_number]
         _, cell_match = _row_last_cell(storage, row_number, tc_name=tc_name)
         cell_text = cell_match.group(0)
-        desired_by_key = {title.casefold(): (title, markup) for markup in EXPAND_RE.findall(desired) if (title := _expand_title(markup))}
-        existing_by_key = {title.casefold(): (title, markup) for markup in EXPAND_RE.findall(cell_text) if (title := _expand_title(markup))}
+        desired_by_key = {title.casefold(): (title, markup) for markup in find_expand_macros(desired) if (title := _expand_title(markup))}
+        existing_by_key = {title.casefold(): (title, markup) for markup in find_expand_macros(cell_text) if (title := _expand_title(markup))}
         for key, (title, desired_markup) in desired_by_key.items():
             if key not in existing_by_key:
                 mismatched.append(f"{title} (belum ada di Confluence)")
@@ -563,8 +750,8 @@ def _categories_with_existing_content(
     for row_number, desired in rendered.items():
         _, cell_match = _row_last_cell(storage, row_number, tc_name=tc_name)
         cell_text = cell_match.group(0)
-        desired_by_key = {title.casefold(): (title, markup) for markup in EXPAND_RE.findall(desired) if (title := _expand_title(markup))}
-        for markup in EXPAND_RE.findall(cell_text):
+        desired_by_key = {title.casefold(): (title, markup) for markup in find_expand_macros(desired) if (title := _expand_title(markup))}
+        for markup in find_expand_macros(cell_text):
             title = _expand_title(markup)
             if not title:
                 continue
@@ -621,6 +808,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--username", default=os.getenv("CONFLUENCE_USERNAME"))
     parser.add_argument("--preview", type=Path, help="Write rendered storage to a local file; do not call Confluence")
     parser.add_argument("--dry-run", action="store_true", help="List files and render changes without uploading")
+    parser.add_argument("--batch-size", type=int, default=5, help="Batch size for bulk TC updates (default: 5)")
     return parser
 
 
@@ -634,6 +822,7 @@ def execute_upload(
     username: str | None = None,
     preview: Path | None = None,
     dry_run: bool = False,
+    batch_size: int = 5,
 ) -> int:
     if not root.is_dir():
         raise ValueError(f"Evidence root does not exist: {root}")
@@ -692,16 +881,57 @@ def execute_upload(
         print("Dry run: validasi tabel Confluence berhasil, tidak ada upload yang dilakukan.")
         return 0
 
-    # 2. POST attachment & PUT update halaman Confluence hanya untuk TC yang belum sesuai
-    uploaded_count = 0
-    for tc, rendered in tcs_to_update.items():
-        existing_content = _categories_with_existing_content(page.storage, rendered, tc_name=tc)
-        for item in evidence_by_tc[tc]:
-            if not item.inline_text and item.category not in existing_content:
-                client.upload_attachment(page.page_id, item)
-                uploaded_count += 1
-    client.update_page(page, updated_storage)
-    print(f"Uploaded {uploaded_count} attachment(s) and updated page {page.page_id} for {', '.join(tcs_to_update)}.")
+    # 2. Upload attachments & update halaman Confluence per batch
+    tc_keys = list(tcs_to_update.keys())
+    total_tcs = len(tc_keys)
+    effective_batch_size = max(1, batch_size)
+    batches = [tc_keys[i : i + effective_batch_size] for i in range(0, total_tcs, effective_batch_size)]
+    total_batches = len(batches)
+    total_uploaded = 0
+
+    if total_batches > 1:
+        print(f"\nMemulai proses upload untuk {total_tcs} TC (dibagi dalam {total_batches} batch, {effective_batch_size} TC/batch)...")
+
+    for batch_idx, batch in enumerate(batches, start=1):
+        if total_batches > 1:
+            batch_label = f"Batch {batch_idx}/{total_batches} ({batch[0]} - {batch[-1]})"
+            print(f"\n{'='*25} {batch_label} {'='*25}")
+        
+        # Ambil state page terbaru agar version & storage selalu sinkron
+        current_page = client.get_page(page_id) if batch_idx > 1 else page
+        
+        batch_tcs_to_render: dict[str, dict[int, str]] = {}
+        for tc in batch:
+            rendered = tcs_to_update[tc]
+            existing_content = _categories_with_existing_content(current_page.storage, rendered, tc_name=tc)
+            for item in evidence_by_tc[tc]:
+                if not item.inline_text and item.category not in existing_content:
+                    try:
+                        size = item.path.stat().st_size
+                        size_str = f"{size / 1024:.1f} KB" if size < 1024 * 1024 else f"{size / (1024 * 1024):.2f} MB"
+                    except OSError:
+                        size_str = "unknown size"
+                    print(f"  [{tc}] Mengupload attachment: {item.attachment_name} ({size_str})...")
+                    uploaded = client.upload_attachment(current_page.page_id, item)
+                    if uploaded:
+                        total_uploaded += 1
+                        print(f"  [{tc}] -> Berhasil upload.")
+                    else:
+                        print(f"  [{tc}] -> File sudah ada di Confluence dengan ukuran identik (skip upload data).")
+                    time.sleep(0.3)
+            batch_tcs_to_render[tc] = rendered
+        
+        # Update halaman Confluence untuk batch ini
+        action_desc = f"Menyimpan batch {batch_idx}/{total_batches}" if total_batches > 1 else "Menyimpan perubahan"
+        print(f"\n  -> {action_desc} ({len(batch)} TC) ke halaman Confluence (v{current_page.version + 1})...")
+        updated_storage = update_table_rows_by_tc(current_page.storage, batch_tcs_to_render)
+        client.update_page(current_page, updated_storage)
+        print(f"  -> [✓] Berhasil disimpan ke Confluence!")
+        
+        if batch_idx < total_batches:
+            time.sleep(1.0)
+
+    print(f"\nSelesai! Berhasil mengupdate {total_tcs} TC ke Confluence (total {total_uploaded} attachment diupload).")
     return 0
 
 
@@ -819,6 +1049,7 @@ def run_interactive_cli(args: argparse.Namespace) -> int:
                     username=args.username,
                     preview=args.preview,
                     dry_run=args.dry_run,
+                    batch_size=getattr(args, "batch_size", 5),
                 )
             except (ConfluenceError, OSError, ValueError, KeyError) as error:
                 print(f"Error: {error}", file=sys.stderr)
@@ -841,6 +1072,7 @@ def main() -> int:
         username=args.username,
         preview=args.preview,
         dry_run=args.dry_run,
+        batch_size=args.batch_size,
     )
 
 

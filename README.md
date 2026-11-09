@@ -68,7 +68,15 @@ Selector yang didukung:
 - `TC001,TC003,TC004`
 - `TC001-TC005`
 
-Folder kosong dilewati. Folder `Screen Capture`, `Screen Capture Android`, dan `Screen Capture iOS` masuk row 9. Folder `Database`, `Kafka`, dan `Log` masuk row 10. File gambar (`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`) otomatis di-render menyamping (inline dalam paragraf yang sama) dengan ukuran **Large** (`<ac:image ac:height="400">`), sehingga gambar akan tersusun berjajar ke samping dan otomatis wrap ke baris baru jika lebar halaman penuh. File yang langsung berada di folder TC dicoba dipetakan dari nama file (`db`, `database`, `kafka`, atau `log`). File teks pada kategori `Log` dan `Kafka` (baik di dalam subfolder `Log`/`Kafka` maupun langsung di root folder `TCxxx` seperti `log.txt` dan `kafka.txt`) tidak di-upload sebagai attachment; isinya dibaca, di-escape, lalu di-paste langsung sebagai blok teks di dalam expand `Log` atau `Kafka`.
+### 3. Upload Massal & Sistem Batching
+
+Saat memilih banyak TC atau `all`, aplikasi memproses pengunggahan secara bertahap dalam batch (default: 5 TC per batch, dapat disesuaikan dengan opsi `--batch-size`):
+- Tiap batch mengunggah file attachment dan langsung menyimpan pembaruan ke tabel Confluence (`client.update_page`).
+- Menghindari pemutusan koneksi paksa / rate limiting (`WinError 10054` / `RemoteDisconnected`) oleh reverse proxy atau firewall (WAF) melalui jeda waktu (*pacing delay*) dan auto-retry otomatis dengan exponential backoff.
+- Jika terjadi gangguan jaringan di tengah jalan, TC pada batch sebelumnya sudah aman tersimpan permanen di Confluence. Saat script dijalankan kembali (`all`), TC yang sudah tersinkronisasi otomatis dilewati (skip).
+- Deteksi duplikasi otomatis melewati pengunggahan ulang binary file attachment jika sudah ada di Confluence dengan ukuran yang identik.
+
+Folder kosong dilewati. Folder `Database`, `Kafka`, dan `Log` masuk row 10. Folder lainnya (`Screen Capture`, `Screen Capture Android`, `Screen Capture iOS`, serta folder apa pun lainnya seperti `Test`, `CORE`, `PIS`, `NDS`, dsb.) otomatis dimasukkan ke row 9. Seluruh file teks berekstensi `.txt` (seperti `test.txt`, `log.txt`, `kafka.txt`, dll.) tidak di-upload sebagai attachment; isinya dibaca, di-escape, lalu di-paste langsung sebagai blok teks inline `<p>{content}</p>` di dalam expand kategori masing-masing. Seluruh file gambar (`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`) otomatis di-upload sebagai attachment dan di-render menyamping (inline dalam paragraf yang sama) dengan ukuran **Large** (`<ac:image ac:height="400">`), sehingga gambar akan tersusun berjajar ke samping dan otomatis wrap ke baris baru jika lebar halaman penuh. File yang langsung berada di root folder TC dicoba dipetakan dari nama file (`db`, `database`, `kafka`, atau `log`).
 
 Saat update halaman, script memeriksa semua folder/file di path lokal untuk TC yang dipilih, lalu melakukan `GET` ke Confluence dan membandingkan isinya:
 
