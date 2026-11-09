@@ -11,7 +11,7 @@ $env:CONFLUENCE_BASE_URL = "https://confluence.bri.co.id"
 $env:CONFLUENCE_PAGE_ID = "2273465619"
 $env:CONFLUENCE_USERNAME = ""
 $env:CONFLUENCE_TOKEN = "<personal-access-token>"
-$env:PATH_ROOT_EVIDENCE = "C:\Users\entru\OneDrive\Documents\automation\nds-nomor-ln\evidence\NDS Nomor LN"
+$env:PATH_ROOT_EVIDENCE = "C:\Users\locataion"
 ```
 
 Untuk Personal Access Token, isi `CONFLUENCE_TOKEN` dengan token saja dan jangan set `CONFLUENCE_USERNAME`; script akan memakai `Authorization: Bearer`. Jika server Anda memakai Basic Auth, gunakan format `username:token` atau set `CONFLUENCE_USERNAME`. Nilai URL pada draft yang dibagikan tidak digunakan sebagai kredensial; gunakan base URL dan page ID.
