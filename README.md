@@ -8,7 +8,7 @@ Jangan menyimpan token di source code atau commit. Set environment variable beri
 
 ```powershell
 $env:CONFLUENCE_BASE_URL = "https://confluence.bri.co.id"
-$env:CONFLUENCE_PAGE_ID = "2273465619"
+$env:CONFLUENCE_PAGE_ID = "22xxxxx"
 $env:CONFLUENCE_USERNAME = ""
 $env:CONFLUENCE_TOKEN = "<personal-access-token>"
 $env:PATH_ROOT_EVIDENCE = "C:\Users\locataion"
@@ -23,14 +23,14 @@ Untuk Personal Access Token, isi `CONFLUENCE_TOKEN` dengan token saja dan jangan
 Cukup jalankan `run.bat` (bisa klik 2x dari File Explorer atau jalankan di PowerShell):
 
 ```powershell
-cd "C:\Users\entru\OneDrive\Documents\automation\nds-nomor-ln"
+cd "C:\Users\location"
 .\run.bat
 ```
 
 Atau langsung menggunakan Python dari `.venv`:
 
 ```powershell
-cd "C:\Users\entru\OneDrive\Documents\automation\nds-nomor-ln"
+cd "C:\Users\location"
 .\.venv\Scripts\python.exe .\confluence_evidence.py
 ```
 
@@ -57,7 +57,7 @@ Saat aplikasi terbuka:
 ### 2. Mode Command Line Langsung
 
 ```powershell
-cd "C:\Users\entru\OneDrive\Documents\automation\nds-nomor-ln"
+cd "C:\Users\location"
 .\.venv\Scripts\python.exe .\confluence_evidence.py --select TC001,TC003,TC004
 ```
 
