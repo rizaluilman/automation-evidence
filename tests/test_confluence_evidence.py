@@ -376,6 +376,230 @@ class EvidenceTests(unittest.TestCase):
         self.assertIn('ri:filename="TC096_Test_test.png"', rendered[9])
         self.assertNotIn("/download/attachments/123/TC096_Test_test.txt", rendered[9])
 
+    def test_parse_excel_column_row_spec_supports_flexible_formats(self):
+        from confluence_evidence import parse_excel_column_row_spec
+
+        self.assertEqual(parse_excel_column_row_spec("A2-A97"), ("A", 2, 97))
+        self.assertEqual(parse_excel_column_row_spec("b2:b15"), ("B", 2, 15))
+        self.assertEqual(parse_excel_column_row_spec("C 2-10"), ("C", 2, 10))
+        self.assertEqual(parse_excel_column_row_spec("B2"), ("B", 2, 2))
+        self.assertEqual(parse_excel_column_row_spec("D", 2, 50), ("D", 2, 50))
+
+    def test_read_xlsx_and_extract_scenarios(self):
+        import zipfile
+        from confluence_evidence import (
+            extract_scenarios_from_excel,
+            list_excel_sheets,
+            read_excel_sheet_cells,
+        )
+
+        with tempfile.TemporaryDirectory() as temp:
+            xlsx_path = Path(temp) / "scenarios.xlsx"
+            with zipfile.ZipFile(xlsx_path, "w") as zf:
+                zf.writestr(
+                    "xl/workbook.xml",
+                    '<?xml version="1.0" encoding="UTF-8"?>'
+                    '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+                    'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+                    '<sheets><sheet name="NDS LN" sheetId="1" r:id="rId1"/></sheets></workbook>',
+                )
+                zf.writestr(
+                    "xl/_rels/workbook.xml.rels",
+                    '<?xml version="1.0" encoding="UTF-8"?>'
+                    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                    '<Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>',
+                )
+                zf.writestr(
+                    "xl/sharedStrings.xml",
+                    '<?xml version="1.0" encoding="UTF-8"?>'
+                    '<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                    "<si><t>TC001</t></si>"
+                    "<si><t>NDS Nomor LN</t></si>"
+                    "<si><t>Inquiry nomor LN valid</t></si>"
+                    "<si><t>User terdaftar</t></si>"
+                    "<si><t>No HP +601234</t></si>"
+                    "<si><t>1. Buka menu\n2. Input nomor</t></si>"
+                    "<si><t>Berhasil inquiry</t></si>"
+                    "<si><t>TC002</t></si>"
+                    "<si><t>Inquiry nomor LN invalid</t></si>"
+                    "</sst>",
+                )
+                zf.writestr(
+                    "xl/worksheets/sheet1.xml",
+                    '<?xml version="1.0" encoding="UTF-8"?>'
+                    '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                    "<sheetData>"
+                    '<row r="2">'
+                    '<c r="A2" t="s"><v>0</v></c>'
+                    '<c r="B2" t="s"><v>1</v></c>'
+                    '<c r="C2" t="s"><v>2</v></c>'
+                    '<c r="D2" t="s"><v>3</v></c>'
+                    '<c r="E2" t="s"><v>4</v></c>'
+                    '<c r="F2" t="s"><v>5</v></c>'
+                    '<c r="G2" t="s"><v>6</v></c>'
+                    "</row>"
+                    '<row r="3">'
+                    '<c r="A3" t="s"><v>7</v></c>'
+                    '<c r="C3" t="s"><v>8</v></c>'
+                    '<c r="D3" t="s"><v>3</v></c>'
+                    '<c r="E3" t="s"><v>4</v></c>'
+                    '<c r="F3" t="s"><v>5</v></c>'
+                    '<c r="G3" t="s"><v>6</v></c>'
+                    "</row>"
+                    "</sheetData>"
+                    '<mergeCells count="1"><mergeCell ref="B2:B3"/></mergeCells>'
+                    "</worksheet>",
+                )
+
+            sheets = list_excel_sheets(xlsx_path)
+            self.assertEqual(sheets, ["NDS LN"])
+
+            cells, max_row = read_excel_sheet_cells(xlsx_path, "NDS LN")
+            self.assertEqual(max_row, 3)
+            # Merged cell B2:B3 should propagate to B3
+            self.assertEqual(cells[("B", 3)], "NDS Nomor LN")
+
+            specs = {
+                "tc_number": "A2-A3",
+                "function": "B2-B3",
+                "scenario": "C2-C3",
+                "pre_condition": "D",
+                "input_data": "E",
+                "steps": "F",
+                "expected_result": "G",
+            }
+            scenarios = extract_scenarios_from_excel(cells, specs)
+            self.assertEqual(len(scenarios), 2)
+            self.assertEqual(scenarios[0].tc_name, "TC001")
+            self.assertEqual(scenarios[0].function, "NDS Nomor LN")
+            self.assertEqual(scenarios[0].scenario, "Inquiry nomor LN valid")
+            self.assertEqual(scenarios[0].steps, "1. Buka menu\n2. Input nomor")
+            self.assertEqual(scenarios[1].tc_name, "TC002")
+            self.assertEqual(scenarios[1].function, "NDS Nomor LN")
+            self.assertEqual(scenarios[1].scenario, "Inquiry nomor LN invalid")
+
+    def test_update_tc_scenario_rows_updates_existing_and_appends_new(self):
+        from confluence_evidence import (
+            ScenarioData,
+            check_tc_scenario_sync_status,
+            update_scenarios_by_tc,
+        )
+
+        def make_table(tc_name: str) -> str:
+            return (
+                "<table>"
+                f"<tr><td>No. Test Case</td><td><p>{tc_name}</p></td></tr>"
+                "<tr><td>Function</td><td><p>Old Func</p></td></tr>"
+                "<tr><td>Scenario</td><td><p>Old Scenario</p></td></tr>"
+                "<tr><td>Pre Condition</td><td><p>Old Pre</p></td></tr>"
+                "<tr><td>Input Data</td><td><p>Old Input</p></td></tr>"
+                "<tr><td>Steps</td><td><p>Old Steps</p></td></tr>"
+                "<tr><td>Expected Result</td><td><p>Old Expected</p></td></tr>"
+                "<tr><td>Result</td><td><p>PASS | FAILED</p></td></tr>"
+                "<tr><td>Screen Capture</td><td><p>keep capture</p></td></tr>"
+                "<tr><td>Log &amp; Database</td><td><p>keep log</p></td></tr>"
+                "</table>"
+            )
+
+        storage = make_table("TC001")
+        sc1 = ScenarioData(
+            tc_name="TC001",
+            tc_display="TC001",
+            function="NDS Nomor WNI",
+            scenario="Inquiry prefix 620",
+            pre_condition="1. Nomor HP sesuai",
+            input_data="1. 62082xxx",
+            steps="1. Input data\n2. Hit endpoint",
+            expected_result="1. Gagal inquiry",
+        )
+        sc2 = ScenarioData(
+            tc_name="TC002",
+            tc_display="TC002",
+            function="NDS Nomor LN",
+            scenario="Inquiry prefix +60",
+            pre_condition="1. Nomor LN aktif",
+            input_data="1. +60123",
+            steps="1. Input LN",
+            expected_result="1. Sukses inquiry",
+        )
+
+        synced_before, mismatches_before, exists_before = check_tc_scenario_sync_status(storage, sc1)
+        self.assertFalse(synced_before)
+        self.assertTrue(exists_before)
+        self.assertEqual(len(mismatches_before), 7)
+
+        updated = update_scenarios_by_tc(storage, [sc1, sc2])
+        # Verify TC001 is now synced and Row 9 & Row 10 were untouched
+        synced_after, mismatches_after, _ = check_tc_scenario_sync_status(updated, sc1)
+        self.assertTrue(synced_after)
+        self.assertEqual(mismatches_after, [])
+        self.assertIn("keep capture", updated)
+        self.assertIn("keep log", updated)
+        self.assertIn("<p>1. Input data<br />2. Hit endpoint</p>", updated)
+
+        # Verify TC002 was appended and is also synced
+        synced_sc2, mismatches_sc2, exists_sc2 = check_tc_scenario_sync_status(updated, sc2)
+        self.assertTrue(exists_sc2)
+        self.assertTrue(synced_sc2)
+        self.assertEqual(mismatches_sc2, [])
+
+    def test_layout_section_fills_empty_section_adds_new_section_and_relocates_outside_tables(self):
+        import re
+        from confluence_evidence import (
+            LAYOUT_SECTION_RE,
+            ScenarioData,
+            check_tc_scenario_sync_status,
+            update_scenarios_by_tc,
+        )
+
+        def make_table(tc_name: str) -> str:
+            return (
+                "<table>"
+                f"<tr><td>No. Test Case</td><td><p>{tc_name}</p></td></tr>"
+                "<tr><td>Function</td><td><p>Func</p></td></tr>"
+                "<tr><td>Scenario</td><td><p>Scen</p></td></tr>"
+                "<tr><td>Pre Condition</td><td><p>Pre</p></td></tr>"
+                "<tr><td>Input Data</td><td><p>In</p></td></tr>"
+                "<tr><td>Steps</td><td><p>Steps</p></td></tr>"
+                "<tr><td>Expected Result</td><td><p>Exp</p></td></tr>"
+                "<tr><td>Result</td><td><p>PASS | FAILED</p></td></tr>"
+                "<tr><td>Screen Capture</td><td><p><br /></p></td></tr>"
+                "<tr><td>Log &amp; Database</td><td><p><br /></p></td></tr>"
+                "</table>"
+            )
+
+        # Page has 1 section with TC001, 2 empty sections, and TC002 misplaced outside </ac:layout>
+        storage = (
+            "<ac:layout>"
+            f'<ac:layout-section ac:type="single"><ac:layout-cell>{make_table("TC001")}</ac:layout-cell></ac:layout-section>'
+            '<ac:layout-section ac:type="single"><ac:layout-cell><p><br /></p></ac:layout-cell></ac:layout-section>'
+            '<ac:layout-section ac:type="single"><ac:layout-cell><p><br /></p></ac:layout-cell></ac:layout-section>'
+            "</ac:layout>"
+            f"<p><br /></p>{make_table('TC002')}"
+        )
+
+        sc2 = ScenarioData("TC002", "TC002", "Func", "Scen", "Pre", "In", "Steps", "Exp")
+        sc3 = ScenarioData("TC003", "TC003", "Func", "Scen 3", "Pre", "In", "Steps", "Exp")
+        sc4 = ScenarioData("TC004", "TC004", "Func", "Scen 4", "Pre", "In", "Steps", "Exp")
+
+        # TC002 is outside section -> must be detected as not synced
+        is_synced_2, mismatches_2, _ = check_tc_scenario_sync_status(storage, sc2)
+        self.assertFalse(is_synced_2)
+        self.assertTrue(any("di luar section" in m for m in mismatches_2))
+
+        updated = update_scenarios_by_tc(storage, [sc2, sc3, sc4])
+        sections = list(LAYOUT_SECTION_RE.finditer(updated))
+        # Total 4 sections: TC001 (existing), TC002 (relocated into empty section 1),
+        # TC003 (created in empty section 2), TC004 (created in brand-new section 4 below)
+        self.assertEqual(len(sections), 4)
+        for idx, tc_id in enumerate(("TC001", "TC002", "TC003", "TC004")):
+            self.assertIn(tc_id, sections[idx].group(0))
+            self.assertEqual( len(re.findall(r"<table\b", sections[idx].group(0), flags=re.I)), 1)
+
+        # No tables should remain outside </ac:layout>
+        after_layout = updated.split("</ac:layout>")[-1]
+        self.assertNotIn("<table", after_layout.lower())
+
 
 if __name__ == "__main__":
     unittest.main()

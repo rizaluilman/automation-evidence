@@ -1,6 +1,6 @@
 @echo off
 setlocal enabledelayedexpansion
-title Automation Upload Evidence
+title Automation Upload Scenario dan Evidence v3
 cd /d "%~dp0"
 
 :: ============================================================

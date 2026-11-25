@@ -35,24 +35,39 @@ cd "C:\Users\location"
 ```
 
 Saat aplikasi terbuka:
-1. Menampilkan judul **Automation Upload Evidence** dan pesan selamat datang.
-2. Meminta input:
+1. Menampilkan judul **Automation Upload Scenario & Evidence v3** dan pesan selamat datang.
+2. Meminta input kredensial Confluence:
    ```text
    Masukkan Page ID: 
    Masukkan Personal Token: 
-   Masukkan Path Evidence: 
    ```
-3. Menampilkan rangkuman folder TC di lokal serta TC yang terdeteksi di Confluence.
-4. Menampilkan panduan selector:
+3. Menampilkan **Menu Utama**:
    ```text
-   Format select:
-   TC001 -> untuk upload 1 TC 
-   TC001,TC005 -> untuk upload beberapa TC tertentu
-   TC001-TC003 -> untuk upload TC dalam range
-   all -> untuk upload semua TC
-   home -> untuk kembali ke halaman setup awal
-   exit -> untuk keluar
+   ============================================================
+                            MENU UTAMA                         
+   ============================================================
+     1. Upload / Update Scenario (dari Excel -> Row 1 s/d Row 7)
+     2. Upload Evidence (dari Folder Lokal -> Row 9 & Row 10)
+     3. Ubah Kredensial (Page ID / Personal Token)
+     4. Keluar (Exit)
+   ============================================================
    ```
+4. **Menu 1 — Upload / Update Scenario (dari Excel)**:
+   - Meminta Path File Excel (`.xlsx`) lokal.
+   - Menampilkan daftar Sheet yang tersedia di Excel dan memilih nama/nomor Sheet.
+   - Menampilkan pratinjau baris awal dari Sheet yang dipilih.
+   - Menentukan Kolom & Row Excel untuk masing-masing baris tabel Confluence (Kolom 2):
+     * **Row 1 (Kolom 2) — No. Test Case**: contoh `A2-A97`
+     * **Row 2 (Kolom 2) — Function**: contoh `B2-B97`, `B2` (jika 1 cell dipakai sama untuk semua TC), atau `B`
+     * **Row 3 (Kolom 2) — Scenario**: contoh `C2-C97` atau `C`
+     * **Row 4 (Kolom 2) — Pre Condition**: contoh `D2-D97` atau `D`
+     * **Row 5 (Kolom 2) — Input Data**: contoh `E2-E97` atau `E`
+     * **Row 6 (Kolom 2) — Steps**: contoh `F2-F97` atau `F`
+     * **Row 7 (Kolom 2) — Expected Result**: contoh `G2-G97` atau `G`
+   - Mendukung pilih TC (`TC001`, `TC001,TC005`, `TC001-TC010`, `all`), `setting` (ubah konfigurasi Excel/Sheet/Kolom), `menu` (kembali ke Menu Utama), `home` (ubah kredensial), atau `exit`.
+   - Jika tabel TC sudah ada di Confluence, aplikasi meng-update Kolom 2 pada Row 1 s/d Row 7 tanpa mengubah isi evidence di Row 9 & Row 10. Jika tabel TC belum ada di Confluence, aplikasi otomatis membuatkan tabel TC baru sesuai struktur halaman.
+5. **Menu 2 — Upload Evidence (dari Folder Lokal)**:
+   - Meminta `Path Evidence`, menampilkan rangkuman folder TC lokal serta TC di Confluence, dan mendukung selector `TC001`, `TC001,TC005`, `TC001-TC003`, `all`, `path`, `menu`, `home`, `exit`.
 
 ### 2. Mode Command Line Langsung
 
