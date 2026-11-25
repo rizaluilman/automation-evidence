@@ -600,6 +600,20 @@ class EvidenceTests(unittest.TestCase):
         after_layout = updated.split("</ac:layout>")[-1]
         self.assertNotIn("<table", after_layout.lower())
 
+    def test_spreadsheet_export_url_builder_and_bytes_reading(self):
+        from confluence_evidence import build_spreadsheet_xlsx_export_url
+
+        self.assertEqual(
+            build_spreadsheet_xlsx_export_url(
+                "https://docs.google.com/spreadsheets/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/edit?gid=0#gid=0"
+            ),
+            "https://docs.google.com/spreadsheets/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/export?format=xlsx",
+        )
+        self.assertEqual(
+            build_spreadsheet_xlsx_export_url("1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms"),
+            "https://docs.google.com/spreadsheets/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/export?format=xlsx",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

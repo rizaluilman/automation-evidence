@@ -46,15 +46,17 @@ Saat aplikasi terbuka:
    ============================================================
                             MENU UTAMA                         
    ============================================================
-     1. Upload / Update Scenario (dari Excel -> Row 1 s/d Row 7)
+     1. Upload / Update Scenario (dari Excel Lokal / Google Spreadsheet -> Row 1-7)
      2. Upload Evidence (dari Folder Lokal -> Row 9 & Row 10)
      3. Ubah Kredensial (Page ID / Personal Token)
      4. Keluar (Exit)
    ============================================================
    ```
-4. **Menu 1 — Upload / Update Scenario (dari Excel)**:
-   - Meminta Path File Excel (`.xlsx`) lokal.
-   - Menampilkan daftar Sheet yang tersedia di Excel dan memilih nama/nomor Sheet.
+4. **Menu 1 — Upload / Update Scenario (dari Excel Lokal atau Google Spreadsheet)**:
+   - Memilih sumber data scenario:
+     * **1. Dari File Excel Lokal (`.xlsx`)**: Memasukkan path folder atau file `.xlsx` lokal.
+     * **2. Dari Google Spreadsheet (Link URL / Spreadsheet ID)**: Memasukkan link URL Google Spreadsheet (contoh: `https://docs.google.com/spreadsheets/d/.../edit`) atau Spreadsheet ID (pastikan akses *Share* di Google Spreadsheet diatur ke *Anyone with the link* / *Siapa saja yang memiliki link*).
+   - Menampilkan daftar Sheet yang tersedia di Excel/Spreadsheet dan memilih nama/nomor Sheet.
    - Menampilkan pratinjau baris awal dari Sheet yang dipilih.
    - Menentukan Kolom & Row Excel untuk masing-masing baris tabel Confluence (Kolom 2):
      * **Row 1 (Kolom 2) — No. Test Case**: contoh `A2-A97`

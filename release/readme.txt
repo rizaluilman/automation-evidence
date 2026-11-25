@@ -12,10 +12,12 @@ Aplikasi CLI untuk mengotomatisasi:
 ------------------------------------------------------------
 1. OVERVIEW FITUR V3 (SCENARIO & EVIDENCE)
 ------------------------------------------------------------
-A. Upload / Update Scenario dari Excel (Row 1 - Row 7, Kolom 2):
-   - Mengambil data langsung dari file Excel (.xlsx) lokal tanpa perlu
-     menginstal library tambahan.
-   - Memilih nama Sheet dari daftar sheet yang ada di Excel.
+A. Upload / Update Scenario dari Excel Lokal atau Google Spreadsheet (Row 1 - Row 7, Kolom 2):
+   - Tersedia 2 pilihan sumber data:
+     1) Dari File Excel Lokal (.xlsx)
+     2) Dari Google Spreadsheet (cukup masukkan Link URL Google Spreadsheet
+        atau Spreadsheet ID; pastikan akses Share diatur ke 'Anyone with the link')
+   - Memilih nama Sheet dari daftar sheet yang ada di Excel / Google Spreadsheet.
    - Menentukan kolom dan rentang row Excel secara fleksibel untuk:
      * Row 1 Kolom 2 : No. Test Case   (contoh: A2-A97)
      * Row 2 Kolom 2 : Function        (contoh: B2-B97, B2, atau B)

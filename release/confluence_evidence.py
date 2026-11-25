@@ -861,8 +861,11 @@ def _split_cell_ref(cell_ref: str) -> tuple[str, int]:
     return match.group(1).upper(), int(match.group(2))
 
 
-def _read_xlsx_bytes(xlsx_path: Path) -> io.BytesIO:
-    """Read .xlsx file into memory, with automatic fallback if locked/open in Microsoft Excel on Windows."""
+def _read_xlsx_bytes(xlsx_source: Path | bytes) -> io.BytesIO:
+    """Read .xlsx file or raw bytes into memory, with automatic fallback if locked/open in Microsoft Excel on Windows."""
+    if isinstance(xlsx_source, (bytes, bytearray)):
+        return io.BytesIO(xlsx_source)
+    xlsx_path = Path(xlsx_source)
     if not xlsx_path.is_file():
         raise ValueError(f"File Excel tidak ditemukan: {xlsx_path}")
     try:
@@ -909,16 +912,88 @@ def _read_xlsx_bytes(xlsx_path: Path) -> io.BytesIO:
         ) from err
 
 
-def list_excel_sheets(xlsx_path: Path) -> list[str]:
-    """Return ordered list of worksheet names in an .xlsx file without external dependencies."""
-    raw_stream = _read_xlsx_bytes(xlsx_path)
+def build_spreadsheet_xlsx_export_url(url_or_id: str) -> str:
+    """Convert a Google Spreadsheet URL, Spreadsheet ID, or direct link into an .xlsx export URL."""
+    raw = url_or_id.strip()
+    if not raw:
+        raise ValueError("Link URL atau ID Spreadsheet tidak boleh kosong.")
+
+    # 1. Published Google Sheet link: /spreadsheets/d/e/<PUB_ID>/...
+    pub_match = re.search(r"/spreadsheets/d/e/([A-Za-z0-9-_]+)", raw)
+    if pub_match:
+        pub_id = pub_match.group(1)
+        return f"https://docs.google.com/spreadsheets/d/e/{pub_id}/pub?output=xlsx"
+
+    # 2. Standard Google Sheet link: /spreadsheets/d/<SPREADSHEET_ID>/...
+    sheet_match = re.search(r"/spreadsheets/d/([A-Za-z0-9-_]+)", raw)
+    if sheet_match:
+        sheet_id = sheet_match.group(1)
+        return f"https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=xlsx"
+
+    # 3. Direct HTTP/HTTPS URL (e.g. OneDrive / SharePoint / direct .xlsx URL)
+    if raw.lower().startswith(("http://", "https://")):
+        return raw
+
+    # 4. Raw Google Spreadsheet ID
+    if re.fullmatch(r"[A-Za-z0-9-_]{15,}", raw):
+        return f"https://docs.google.com/spreadsheets/d/{raw}/export?format=xlsx"
+
+    raise ValueError(
+        f"Format Link/ID Spreadsheet tidak valid: {url_or_id!r}. "
+        "Masukkan URL Google Spreadsheet (contoh: https://docs.google.com/spreadsheets/d/.../edit) atau Spreadsheet ID."
+    )
+
+
+def fetch_spreadsheet_xlsx_bytes(url_or_id: str, timeout: int = 60) -> bytes:
+    """Download a Google Spreadsheet (or online .xlsx link) as .xlsx bytes in memory."""
+    export_url = build_spreadsheet_xlsx_export_url(url_or_id)
+    req = urllib.request.Request(
+        export_url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+            "Accept": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,*/*",
+            "Connection": "close",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = resp.read()
+    except urllib.error.HTTPError as err:
+        if err.code in (401, 403):
+            raise ValueError(
+                "Akses ke Spreadsheet ditolak (HTTP 403/401 - Private). "
+                "Pastikan di Google Spreadsheet Anda sudah klik 'Share' (Bagikan) -> "
+                "ubah General Access menjadi 'Anyone with the link' (Siapa saja yang memiliki link)."
+            ) from err
+        if err.code == 404:
+            raise ValueError(
+                f"Spreadsheet tidak ditemukan (HTTP 404). Periksa kembali Link URL atau ID Spreadsheet: {url_or_id}"
+            ) from err
+        raise ValueError(f"Gagal mengunduh Spreadsheet (HTTP {err.code}): {err.reason}") from err
+    except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError) as err:
+        reason = getattr(err, "reason", err)
+        raise ValueError(f"Gagal terhubung ke Spreadsheet: {reason}") from err
+
+    # Verify ZIP / XLSX magic header (PK\x03\x04)
+    if not data.startswith(b"PK\x03\x04"):
+        raise ValueError(
+            "Spreadsheet tidak dapat diunduh sebagai file Excel karena masih terkunci/Private (meminta Login Google). "
+            "Silakan buka Google Spreadsheet -> klik 'Share' (Bagikan) -> "
+            "ubah General Access menjadi 'Anyone with the link' (Siapa saja yang memiliki link -> Viewer), lalu coba lagi."
+        )
+    return data
+
+
+def list_excel_sheets(xlsx_source: Path | bytes) -> list[str]:
+    """Return ordered list of worksheet names in an .xlsx file or bytes stream without external dependencies."""
+    raw_stream = _read_xlsx_bytes(xlsx_source)
     try:
         with zipfile.ZipFile(raw_stream, "r") as zf:
             if "xl/workbook.xml" not in zf.namelist():
-                raise ValueError(f"File bukan format .xlsx yang valid: {xlsx_path}")
+                raise ValueError("Sumber data bukan format .xlsx yang valid")
             wb_xml = zf.read("xl/workbook.xml")
     except zipfile.BadZipFile as err:
-        raise ValueError(f"File Excel rusak atau bukan format .xlsx: {xlsx_path}") from err
+        raise ValueError("Data Excel/Spreadsheet rusak atau bukan format .xlsx yang valid") from err
 
     root = ET.fromstring(wb_xml)
     sheets: list[str] = []
@@ -928,17 +1003,17 @@ def list_excel_sheets(xlsx_path: Path) -> list[str]:
             if name:
                 sheets.append(name)
     if not sheets:
-        raise ValueError(f"Tidak ada sheet yang ditemukan di dalam file Excel: {xlsx_path}")
+        raise ValueError("Tidak ada sheet yang ditemukan di dalam Excel/Spreadsheet")
     return sheets
 
 
-def read_excel_sheet_cells(xlsx_path: Path, sheet_name: str) -> tuple[dict[tuple[str, int], str], int]:
-    """Read all cell values from a worksheet in an .xlsx file.
+def read_excel_sheet_cells(xlsx_source: Path | bytes, sheet_name: str) -> tuple[dict[tuple[str, int], str], int]:
+    """Read all cell values from a worksheet in an .xlsx file or bytes stream.
 
     Returns (cells_dict, max_row) where cells_dict maps (col_letter, row_num) -> string value.
     Automatically propagates values across merged cell ranges.
     """
-    raw_stream = _read_xlsx_bytes(xlsx_path)
+    raw_stream = _read_xlsx_bytes(xlsx_source)
     with zipfile.ZipFile(raw_stream, "r") as zf:
         namelist = set(zf.namelist())
         wb_root = ET.fromstring(zf.read("xl/workbook.xml"))
@@ -980,7 +1055,7 @@ def read_excel_sheet_cells(xlsx_path: Path, sheet_name: str) -> tuple[dict[tuple
                     break
 
         if not target_sheet_path or target_sheet_path not in namelist:
-            raise ValueError(f"Sheet {sheet_name!r} tidak ditemukan di dalam {xlsx_path}")
+            raise ValueError(f"Sheet {sheet_name!r} tidak ditemukan di dalam Excel/Spreadsheet")
 
         # Read sharedStrings.xml if present
         shared_strings: list[str] = []
@@ -1999,8 +2074,29 @@ def _prompt_excel_path(default_excel: Path | None = None) -> tuple[Path, list[st
             print(f"  [!] {err}")
 
 
+def _prompt_spreadsheet_source(default_url: str | None = None) -> tuple[str, bytes, list[str]]:
+    print("\n  [i] Tips: Pastikan akses Share di Google Spreadsheet sudah diatur ke")
+    print("      'Anyone with the link' (Siapa saja yang memiliki link -> Viewer).")
+    fallback = default_url if default_url else None
+    while True:
+        raw_url = _prompt_value(
+            "Masukkan Link URL Google Spreadsheet (atau Spreadsheet ID)",
+            fallback,
+            show_default=bool(fallback),
+        )
+        try:
+            print("  -> Mengunduh data dari Google Spreadsheet...")
+            xlsx_bytes = fetch_spreadsheet_xlsx_bytes(raw_url)
+            sheets = list_excel_sheets(xlsx_bytes)
+            print(f"  [✓] Berhasil terhubung ke Spreadsheet ({len(sheets)} sheet terdeteksi).")
+            return raw_url, xlsx_bytes, sheets
+        except (ValueError, OSError) as err:
+            fallback = raw_url
+            print(f"  [!] {err}")
+
+
 def _prompt_sheet_selection(sheets: list[str], default_sheet: str | None = None) -> str:
-    print("\nDaftar Sheet yang tersedia di Excel:")
+    print("\nDaftar Sheet yang tersedia:")
     for idx, name in enumerate(sheets, start=1):
         print(f"  {idx}. {name}")
     fallback = default_sheet if (default_sheet and default_sheet in sheets) else sheets[0]
@@ -2126,17 +2222,54 @@ def _run_scenario_menu(
 ) -> str:
     """Run the Scenario Upload/Update submenu. Returns 'menu' to go back to main menu, 'home' for credentials, or 'exit'."""
     excel_path = state.get("excel_path")
+    spreadsheet_url = state.get("spreadsheet_url")
     sheet_name = state.get("sheet_name")
     field_specs = state.get("field_specs")
 
     while True:
-        xlsx_file, sheets = _prompt_excel_path(excel_path if isinstance(excel_path, Path) else None)
+        print("\nPilih Sumber Data Scenario:")
+        print("  1. Dari File Excel Lokal (.xlsx)")
+        print("  2. Dari Google Spreadsheet (Link URL / Spreadsheet ID)")
+        print("  3. Kembali ke Menu Utama")
+        try:
+            src_choice = input("Pilih sumber data (1-3): ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            return "exit"
+
+        if src_choice in {"3", "menu", "back", "kembali"}:
+            return "menu"
+        if src_choice in {"exit", "quit", "q", "keluar"}:
+            return "exit"
+        if src_choice == "home":
+            return "home"
+        if src_choice not in {"1", "2", "lokal", "excel", "spreadsheet", "gsheet"}:
+            print("  [!] Pilihan tidak valid. Silakan ketik 1, 2, atau 3.")
+            continue
+
+        is_spreadsheet = src_choice in {"2", "spreadsheet", "gsheet"}
+        xlsx_source: Path | bytes
+        source_label: str
+
+        if is_spreadsheet:
+            url_str, xlsx_bytes, sheets = _prompt_spreadsheet_source(
+                spreadsheet_url if isinstance(spreadsheet_url, str) else None
+            )
+            spreadsheet_url = url_str
+            state["spreadsheet_url"] = url_str
+            xlsx_source = xlsx_bytes
+            source_label = "Google Spreadsheet"
+        else:
+            xlsx_file, sheets = _prompt_excel_path(excel_path if isinstance(excel_path, Path) else None)
+            excel_path = xlsx_file
+            state["excel_path"] = xlsx_file
+            xlsx_source = xlsx_file
+            source_label = f"Excel ({xlsx_file.name})"
+
         selected_sheet = _prompt_sheet_selection(sheets, sheet_name if isinstance(sheet_name, str) else None)
         try:
-            cells, max_row = read_excel_sheet_cells(xlsx_file, selected_sheet)
+            cells, max_row = read_excel_sheet_cells(xlsx_source, selected_sheet)
         except Exception as err:
             print(f"  [!] Gagal membaca sheet {selected_sheet!r}: {err}")
-            excel_path = None
             continue
 
         scenarios, specs = _prompt_excel_field_specs(
@@ -2145,7 +2278,8 @@ def _run_scenario_menu(
             field_specs if isinstance(field_specs, dict) else None,
         )
 
-        state["excel_path"] = xlsx_file
+        sheet_name = selected_sheet
+        field_specs = specs
         state["sheet_name"] = selected_sheet
         state["field_specs"] = specs
 
@@ -2158,14 +2292,14 @@ def _run_scenario_menu(
         except Exception as error:
             print(f"  [!] Peringatan: Gagal membaca Confluence page {page_id}: {error}")
 
-        print(f"\nTC dari Excel ({selected_sheet}): {_format_tc_summary(excel_tc_names)}")
-        print(f"TC di Confluence           : {_format_tc_summary(confluence_tcs)}")
+        print(f"\nTC dari {source_label} [{selected_sheet}]: {_format_tc_summary(excel_tc_names)}")
+        print(f"TC di Confluence                        : {_format_tc_summary(confluence_tcs)}")
         print("\nFormat select (Upload / Update Scenario):")
         print("TC001       -> untuk upload/update scenario 1 TC")
         print("TC001,TC005 -> untuk upload/update beberapa TC tertentu")
         print("TC001-TC005 -> untuk upload/update TC dalam range")
-        print("all         -> untuk upload/update semua TC dari Excel")
-        print("setting     -> untuk ubah file Excel / Sheet / Kolom & Row")
+        print("all         -> untuk upload/update semua TC")
+        print("setting     -> untuk ubah Sumber Data (Excel/Spreadsheet) / Sheet / Kolom & Row")
         print("menu        -> untuk kembali ke Menu Utama (Scenario / Evidence)")
         print("home        -> untuk kembali ke setup Page ID & Token")
         print("exit        -> untuk keluar")
@@ -2183,16 +2317,20 @@ def _run_scenario_menu(
                 return "home"
             if cmd in {"menu", "back", "kembali"}:
                 return "menu"
-            if cmd in {"setting", "config", "excel"}:
-                print("\nMengubah pengaturan Excel, Sheet, dan Kolom/Row...\n" + "-" * 60)
+            if cmd in {"setting", "config", "excel", "spreadsheet"}:
+                print("\nMengubah pengaturan Sumber Data, Sheet, dan Kolom/Row...\n" + "-" * 60)
                 break
             if not select_input:
                 print("  [!] Silakan pilih TC terlebih dahulu (contoh: TC001, TC001-TC005, atau all).")
                 continue
             print()
             try:
-                # Re-read Excel sheet so any live edits saved by user in Excel are picked up immediately
-                fresh_cells, _ = read_excel_sheet_cells(xlsx_file, selected_sheet)
+                # Re-read source so any live edits saved by user in Excel or Google Spreadsheet are picked up immediately
+                if is_spreadsheet and isinstance(spreadsheet_url, str):
+                    fresh_source: Path | bytes = fetch_spreadsheet_xlsx_bytes(spreadsheet_url)
+                else:
+                    fresh_source = xlsx_source
+                fresh_cells, _ = read_excel_sheet_cells(fresh_source, selected_sheet)
                 _, def_start, def_end = parse_excel_column_row_spec(specs["tc_number"])
                 fresh_scenarios = extract_scenarios_from_excel(fresh_cells, specs, def_start, def_end)
                 execute_scenario_upload(
@@ -2324,7 +2462,7 @@ def run_interactive_cli(args: argparse.Namespace) -> int:
             print("\n" + "=" * 60)
             print("                         MENU UTAMA                         ")
             print("=" * 60)
-            print("  1. Upload / Update Scenario (dari Excel -> Row 1 s/d Row 7)")
+            print("  1. Upload / Update Scenario (dari Excel Lokal / Google Spreadsheet -> Row 1-7)")
             print("  2. Upload Evidence (dari Folder Lokal -> Row 9 & Row 10)")
             print("  3. Ubah Kredensial (Page ID / Personal Token)")
             print("  4. Keluar (Exit)")
@@ -2342,8 +2480,8 @@ def run_interactive_cli(args: argparse.Namespace) -> int:
             if menu_choice in {"3", "home", "kredensial", "token"}:
                 print("\nKembali ke pengaturan Page ID dan Personal Token...\n" + "-" * 60)
                 break
-            if menu_choice in {"1", "scenario", "excel"}:
-                print("\n--- [Menu 1: Upload / Update Scenario dari Excel] ---")
+            if menu_choice in {"1", "scenario", "excel", "spreadsheet"}:
+                print("\n--- [Menu 1: Upload / Update Scenario (Excel Lokal / Google Spreadsheet)] ---")
                 nav = _run_scenario_menu(args, base_url, page_id, token, session_state)
                 if nav == "exit":
                     print("Terima kasih telah menggunakan Automation Upload Evidence v3.")
